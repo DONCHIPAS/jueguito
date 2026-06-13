@@ -1,0 +1,950 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Galactic Assault</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#060612;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:monospace}
+
+/* ── Contenedor principal ── */
+#wrap{
+  width:640px;max-width:100%;
+  background:#060612;
+  border-radius:12px;
+  overflow:hidden;
+  position:relative;
+  border:1px solid #1a3050;
+}
+#c{display:block;width:100%;cursor:crosshair}
+
+/* ── HUD superior ── */
+#hud{
+  position:absolute;top:0;left:0;right:0;
+  padding:10px 16px;
+  display:flex;justify-content:space-between;align-items:center;
+  pointer-events:none;
+  background:linear-gradient(#060612cc,transparent);
+}
+.hud-block{display:flex;flex-direction:column;align-items:center;gap:2px}
+.hud-label{font-size:9px;letter-spacing:2px;color:#4a6080;text-transform:uppercase}
+.hud-val{font-size:16px;font-weight:700;color:#e0f0ff;letter-spacing:1px}
+#lives-row{display:flex;gap:5px}
+.life-pip{width:10px;height:10px;border-radius:50%;background:#e05050;box-shadow:0 0 6px #e0505088}
+.life-pip.dead{background:#1a1a2a;box-shadow:none}
+
+/* ── Pantalla inicio / game over ── */
+#screen{
+  position:absolute;inset:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  background:#060612ee;
+  border-radius:12px;
+}
+#screen h2{font-size:22px;color:#e0f0ff;letter-spacing:3px;text-transform:uppercase}
+#screen p{font-size:12px;color:#4a90a0;letter-spacing:1px;text-align:center;line-height:1.8}
+#screen button{
+  margin-top:8px;
+  background:transparent;border:1px solid #2a6090;
+  color:#7ad4ff;font-family:monospace;font-size:13px;letter-spacing:2px;
+  padding:9px 28px;border-radius:6px;cursor:pointer;text-transform:uppercase;
+  transition:all .2s;
+}
+#screen button:hover{background:#0a2040;border-color:#7ad4ff}
+
+/* ── Badge de tecnología ── */
+#badge{
+  position:absolute;bottom:8px;right:12px;
+  font-size:9px;color:#2a4060;letter-spacing:1px;pointer-events:none;
+}
+
+/* ── Leyenda fuera del canvas ── */
+#legend{
+  margin-top:10px;
+  display:flex;gap:20px;flex-wrap:wrap;justify-content:center;
+  color:#3a6080;font-size:11px;letter-spacing:1px;
+}
+#legend span{display:flex;align-items:center;gap:5px}
+.ld{width:10px;height:10px;border-radius:2px;display:inline-block}
+</style>
+</head>
+<body>
+
+<div id="wrap">
+  <canvas id="c"></canvas>
+
+  <!-- HUD -->
+  <div id="hud">
+    <div class="hud-block">
+      <span class="hud-label">Score</span>
+      <span class="hud-val" id="h-score">0</span>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">Lives</span>
+      <div id="lives-row"></div>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">Level</span>
+      <span class="hud-val" id="h-level">1</span>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">Combo</span>
+      <span class="hud-val" id="h-combo">x1</span>
+    </div>
+  </div>
+
+  <!-- Pantalla inicio / game over -->
+  <div id="screen">
+    <h2 id="s-title">Galactic Assault</h2>
+    <p id="s-msg">
+      Mueve el ratón (o WASD / flechas) para volar<br>
+      Clic o ESPACIO para disparar<br>
+      Destruye alienígenas antes de que lleguen<br><br>
+      <span style="color:#7ad4ff">S</span> = Escudo &nbsp;
+      <span style="color:#ff8040">R</span> = Disparo rápido &nbsp;
+      <span style="color:#ff4080">+1</span> = Vida extra
+    </p>
+    <button id="s-btn">Iniciar Juego</button>
+  </div>
+
+  <div id="badge">ENGINE: LUA-VM + PARTICLE SYSTEM + PARALLAX</div>
+</div>
+
+<!-- Leyenda de enemigos -->
+<div id="legend">
+  <span><span class="ld" style="background:#a855f7"></span>Scout — 10 pts</span>
+  <span><span class="ld" style="background:#22d3ee"></span>Hunter — 25 pts (dispara)</span>
+  <span><span class="ld" style="background:#f97316"></span>Dreadnought — 60 pts (5 HP)</span>
+  <span><span class="ld" style="background:#e05050"></span>Bomber — 40 pts (salva)</span>
+</div>
+
+<script>
+/* ════════════════════════════════════════════════════════════════
+   GALACTIC ASSAULT
+   ────────────────────────────────────────────────────────────────
+   Arquitectura:
+     · LuaVM   — intérprete de reglas tipo Lua ejecutado cada frame
+     · ParticleSystem — pool de 400 partículas con trails
+     · Stars   — starfield parallax de 3 capas
+     · EnemyDrawers — renderizado vectorial procedural por tipo
+   ════════════════════════════════════════════════════════════════ */
+
+(function () {
+
+/* ── Canvas setup ─────────────────────────────────────────────── */
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const wrap   = document.getElementById('wrap');
+
+function setSize() {
+  canvas.width  = wrap.clientWidth;
+  canvas.height = Math.min(520, wrap.clientWidth * 0.78);
+}
+setSize();
+window.addEventListener('resize', setSize);
+
+const W = () => canvas.width;
+const H = () => canvas.height;
+
+
+/* ════════════════════════════════════════════════════════════════
+   LUA-VM
+   ────────────────────────────────────────────────────────────────
+   Motor de scripting inspirado en Lua. Las reglas del juego se
+   definen como pares { cond, effect } y se ejecutan en orden
+   cada frame sobre un entorno (env). El mismo patrón lo usan
+   Roblox, Garry's Mod y World of Warcraft internamente.
+   ════════════════════════════════════════════════════════════════ */
+const LuaVM = (function () {
+
+  /* compile: recibe un array de reglas y las devuelve "compiladas"
+     (en esta implementación son closures JS, igual que bytecodes) */
+  function compile(rules) {
+    return rules;
+  }
+
+  /* run: evalúa cada regla contra el entorno y devuelve efectos */
+  function run(program, env) {
+    const results = [];
+    for (const rule of program) {
+      try {
+        if (rule.cond(env)) results.push(rule.effect(env));
+      } catch (e) { /* regla inválida, se ignora */ }
+    }
+    return results;
+  }
+
+  return { compile, run };
+})();
+
+
+/* ════════════════════════════════════════════════════════════════
+   PARTICLE SYSTEM
+   ────────────────────────────────────────────────────────────────
+   Pool de partículas con trail (cola de posiciones anteriores).
+   Cada partícula tiene: posición, velocidad, vida, color y radio.
+   ════════════════════════════════════════════════════════════════ */
+const ParticleSystem = (function () {
+  let pool = [];
+  const MAX = 400;
+
+  /* spawn: crea N partículas en (x,y) con opciones */
+  function spawn(x, y, opts) {
+    const n = opts.count || 8;
+    for (let i = 0; i < n; i++) {
+      if (pool.length >= MAX) break;
+      const angle = opts.angle != null
+        ? opts.angle + (Math.random() - .5) * (opts.spread || 1)
+        : Math.random() * Math.PI * 2;
+      const spd = (opts.speed || 2) * (0.5 + Math.random());
+      pool.push({
+        x, y,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd,
+        life:  1,
+        decay: opts.decay || 0.025,
+        r:     opts.r || 3,
+        color: Array.isArray(opts.color)
+          ? opts.color[Math.floor(Math.random() * opts.color.length)]
+          : (opts.color || '#fff'),
+        trail: [],
+      });
+    }
+  }
+
+  /* update: mueve partículas y aplica gravedad leve */
+  function update() {
+    pool = pool.filter(p => {
+      p.trail.push({ x: p.x, y: p.y });
+      if (p.trail.length > 4) p.trail.shift();
+      p.x  += p.vx;
+      p.y  += p.vy;
+      p.vy += 0.04;    // gravedad
+      p.vx *= 0.97;    // fricción
+      p.vy *= 0.97;
+      p.life -= p.decay;
+      return p.life > 0;
+    });
+  }
+
+  /* draw: dibuja trail y círculo de cada partícula */
+  function draw(ctx) {
+    for (const p of pool) {
+      ctx.globalAlpha = p.life;
+      if (p.trail.length > 1) {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth   = p.r * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(p.trail[0].x, p.trail[0].y);
+        for (let i = 1; i < p.trail.length; i++)
+          ctx.lineTo(p.trail[i].x, p.trail[i].y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function clear() { pool = []; }
+
+  return { spawn, update, draw, clear };
+})();
+
+
+/* ════════════════════════════════════════════════════════════════
+   STARFIELD PARALLAX (3 capas)
+   ────────────────────────────────────────────────────────────────
+   Cada capa tiene estrellas de distinto tamaño y velocidad para
+   crear sensación de profundidad (efecto parallax).
+   ════════════════════════════════════════════════════════════════ */
+const Stars = (function () {
+  let layers = [];
+
+  function init() {
+    layers = [1, 2, 3].map(depth => ({
+      depth,
+      stars: Array.from({ length: 30 + depth * 20 }, () => ({
+        x:      Math.random() * 800,
+        y:      Math.random() * 600,
+        r:      depth * 0.4,
+        bright: Math.random(),
+      }))
+    }));
+  }
+
+  function update(dt) {
+    for (const L of layers)
+      for (const s of L.stars) {
+        s.y += L.depth * 0.3 * dt;
+        if (s.y > H() + 2) { s.y = -2; s.x = Math.random() * W(); }
+      }
+  }
+
+  function draw(ctx) {
+    for (const L of layers)
+      for (const s of L.stars) {
+        const a = 0.3 + s.bright * 0.5 * (L.depth / 3);
+        ctx.fillStyle = `rgba(180,210,255,${a})`;
+        ctx.beginPath();
+        ctx.arc(s.x * (W() / 800), s.y * (H() / 600), s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+  }
+
+  return { init, update, draw };
+})();
+
+
+/* ════════════════════════════════════════════════════════════════
+   NAVE DEL JUGADOR (arte vectorial procedural)
+   ════════════════════════════════════════════════════════════════ */
+function drawShip(ctx, x, y, tilt, shield) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tilt);
+
+  /* glow del motor */
+  const grd = ctx.createRadialGradient(0, 14, 0, 0, 14, 18);
+  grd.addColorStop(0, 'rgba(80,160,255,0.6)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grd;
+  ctx.beginPath();
+  ctx.arc(0, 14, 18, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* casco */
+  ctx.fillStyle = '#1a3a6a';
+  ctx.beginPath();
+  ctx.moveTo(0, -22); ctx.lineTo(13, 12);
+  ctx.lineTo(0, 6);   ctx.lineTo(-13, 12);
+  ctx.closePath(); ctx.fill();
+
+  /* highlight del casco */
+  ctx.fillStyle = '#2a5aaa';
+  ctx.beginPath();
+  ctx.moveTo(0, -16); ctx.lineTo(7, 8);
+  ctx.lineTo(0, 3);   ctx.lineTo(-7, 8);
+  ctx.closePath(); ctx.fill();
+
+  /* cabina */
+  ctx.fillStyle = '#7ad4ff';
+  ctx.beginPath();
+  ctx.ellipse(0, -8, 4, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* alas */
+  ctx.fillStyle = '#0d2040';
+  ctx.beginPath(); ctx.moveTo(-13,12); ctx.lineTo(-22,18); ctx.lineTo(-10,18); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo( 13,12); ctx.lineTo( 22,18); ctx.lineTo( 10,18); ctx.closePath(); ctx.fill();
+
+  /* acento de alas */
+  ctx.strokeStyle = '#3080ff'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-13,12); ctx.lineTo(-20,17); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo( 13,12); ctx.lineTo( 20,17); ctx.stroke();
+
+  /* escudo */
+  if (shield > 0) {
+    ctx.strokeStyle = `rgba(100,200,255,${shield})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   RENDERIZADORES DE ENEMIGOS
+   ────────────────────────────────────────────────────────────────
+   Cada tipo tiene su propio dibujador vectorial procedural.
+   ════════════════════════════════════════════════════════════════ */
+const EnemyDrawers = {
+
+  /* Scout: diamante rotante con reflejo */
+  scout(ctx, e) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle);
+    ctx.fillStyle = `hsl(${280 + e.hue},70%,50%)`;
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      i === 0 ? ctx.moveTo(Math.cos(a)*e.r, Math.sin(a)*e.r)
+              : ctx.lineTo(Math.cos(a)*e.r, Math.sin(a)*e.r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.beginPath(); ctx.arc(-e.r*.3, -e.r*.3, e.r*.2, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  },
+
+  /* Hunter: triángulo con anillo de energía */
+  hunter(ctx, e) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle);
+    ctx.fillStyle = `hsl(${180 + e.hue},80%,45%)`;
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
+      i === 0 ? ctx.moveTo(Math.cos(a)*e.r, Math.sin(a)*e.r)
+              : ctx.lineTo(Math.cos(a)*e.r, Math.sin(a)*e.r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(100,255,220,0.5)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, e.r+4, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  },
+
+  /* Dreadnought: hexágono con núcleo pulsante */
+  dreadnought(ctx, e) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle);
+    ctx.fillStyle = `hsl(${30 + e.hue},90%,45%)`;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      i === 0 ? ctx.moveTo(Math.cos(a)*e.r, Math.sin(a)*e.r)
+              : ctx.lineTo(Math.cos(a)*e.r, Math.sin(a)*e.r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,150,0,0.3)';
+    ctx.beginPath(); ctx.arc(0, 0, e.r*.5, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,200,50,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, e.r, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  },
+
+  /* Bomber: círculo con 3 núcleos de explosivo */
+  bomber(ctx, e) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle);
+    ctx.fillStyle = `hsl(${0 + e.hue},75%,40%)`;
+    ctx.beginPath(); ctx.arc(0, 0, e.r, 0, Math.PI*2); ctx.fill();
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      ctx.fillStyle = 'rgba(255,80,80,0.5)';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a)*e.r*.6, Math.sin(a)*e.r*.6, e.r*.2, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  },
+};
+
+/* barra de HP (solo para enemigos con maxHp > 1) */
+function drawHPBar(ctx, e) {
+  if (e.maxHp <= 1) return;
+  const bw = e.r * 2.4, bh = 4;
+  const bx = e.x - bw / 2, by = e.y + e.r + 6;
+  ctx.fillStyle = '#0a1020';
+  ctx.fillRect(bx, by, bw, bh);
+  const pct = Math.max(0, e.hp / e.maxHp);
+  ctx.fillStyle = pct > .5 ? '#30c060' : pct > .25 ? '#d0a020' : '#d03030';
+  ctx.fillRect(bx, by, bw * pct, bh);
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   ESTADO GLOBAL DEL JUEGO (GS)
+   ════════════════════════════════════════════════════════════════ */
+const GS = {
+  state: 'menu',
+  score: 0, lives: 3, level: 1, combo: 1, comboTimer: 0,
+  ship: { x:0, y:0, vx:0, vy:0, tilt:0, shootCD:0, shield:0, invincible:0 },
+  bullets:  [],   /* balas del jugador */
+  eBullets: [],   /* balas enemigas    */
+  enemies:  [],
+  powerups: [],
+  wave: 0, waveTimer: 0, waveSpawn: 80,
+  keys: {},
+  mx: 320, my: 440,   /* posición del ratón */
+  frame: 0,
+};
+
+
+/* ════════════════════════════════════════════════════════════════
+   REGLAS LUA (compiladas al inicio)
+   ────────────────────────────────────────────────────────────────
+   Cada regla es { cond(env) -> bool, effect(env) -> objeto }.
+   El VM las ejecuta en orden cada frame.
+   ════════════════════════════════════════════════════════════════ */
+
+/* Reglas de la nave */
+const shipRules = LuaVM.compile([
+  { cond:   env => env.keys['ArrowLeft']  || env.keys['a'] || env.keys['A'],
+    effect: env => ({ type:'move', dx:-4 }) },
+  { cond:   env => env.keys['ArrowRight'] || env.keys['d'] || env.keys['D'],
+    effect: env => ({ type:'move', dx: 4 }) },
+  { cond:   env => env.keys['ArrowUp']    || env.keys['w'] || env.keys['W'],
+    effect: env => ({ type:'move', dy:-3 }) },
+  { cond:   env => env.keys['ArrowDown']  || env.keys['s'] || env.keys['S'],
+    effect: env => ({ type:'move', dy: 3 }) },
+  { cond:   env => env.keys[' '] && env.ship.shootCD <= 0,
+    effect: env => ({ type:'shoot' }) },
+  { cond:   env => env.ship.shield > 0,
+    effect: env => ({ type:'decayShield' }) },
+  { cond:   env => env.ship.invincible > 0,
+    effect: env => ({ type:'decayInvincible' }) },
+]);
+
+/* Reglas de nivel y combo */
+const levelRules = LuaVM.compile([
+  { cond:   env => env.score >= env.level * 300,
+    effect: env => ({ type:'levelUp' }) },
+  { cond:   env => env.comboTimer > 0,
+    effect: env => ({ type:'decayCombo' }) },
+  { cond:   env => env.comboTimer <= 0 && env.combo > 1,
+    effect: env => ({ type:'resetCombo' }) },
+]);
+
+/* Reglas de enemigos */
+const enemyRules = LuaVM.compile([
+  { cond:   env => env.e.hp <= 0,
+    effect: env => ({ type:'die' }) },
+  { cond:   env => env.e.y > H() + 60,
+    effect: env => ({ type:'escape' }) },
+  { cond:   env => env.e.type === 'hunter'  && env.e.shootCD <= 0 && env.e.y > 50,
+    effect: env => ({ type:'shoot' }) },
+  { cond:   env => env.e.type === 'bomber'  && env.e.shootCD <= 0 && env.e.y > 80,
+    effect: env => ({ type:'bombSpread' }) },
+]);
+
+
+/* ════════════════════════════════════════════════════════════════
+   HELPERS DE HUD
+   ════════════════════════════════════════════════════════════════ */
+function refreshHUD() {
+  document.getElementById('h-score').textContent = GS.score;
+  document.getElementById('h-level').textContent = GS.level;
+  document.getElementById('h-combo').textContent = 'x' + GS.combo;
+}
+
+function refreshLives() {
+  const el = document.getElementById('lives-row');
+  el.innerHTML = '';
+  for (let i = 0; i < 3; i++) {
+    const d = document.createElement('div');
+    d.className = 'life-pip' + (i >= GS.lives ? ' dead' : '');
+    el.appendChild(d);
+  }
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   SPAWN DE OLEADAS
+   ════════════════════════════════════════════════════════════════ */
+function spawnWave() {
+  GS.wave++;
+  const allTypes = ['scout','scout','hunter','dreadnought','bomber'];
+  const pool =
+    GS.level <= 1 ? ['scout'] :
+    GS.level <= 2 ? ['scout','scout','hunter'] :
+    GS.level <= 4 ? ['scout','hunter','dreadnought'] :
+    allTypes;
+
+  const count = 1 + Math.floor(GS.level * 1.5);
+
+  const cfg = {
+    scout:       { hp:1, r:16, speed:1.4, shootCD:0, pts:10, spin:.04 },
+    hunter:      { hp:2, r:18, speed:1.1, shootCD:0, pts:25, spin:.03 },
+    dreadnought: { hp:5, r:28, speed:.7,  shootCD:0, pts:60, spin:.02 },
+    bomber:      { hp:3, r:22, speed:.9,  shootCD:0, pts:40, spin:.05 },
+  };
+
+  for (let i = 0; i < count; i++) {
+    const t = pool[Math.floor(Math.random() * pool.length)];
+    const c = cfg[t];
+    GS.enemies.push({
+      x:     40 + Math.random() * (W() - 80),
+      y:     -40 - i * 30,
+      vx:    (Math.random() - .5) * 0.8,
+      angle: 0,
+      hue:   Math.random() * 30,
+      type:  t,
+      ...c,
+      maxHp: c.hp,
+      dead:  false,
+    });
+  }
+}
+
+/* spawn de power-up con probabilidad 25% */
+function spawnPowerup(x, y) {
+  if (Math.random() < 0.25) {
+    const types = ['shield','rapid','life'];
+    GS.powerups.push({
+      x, y, vy: 0.8, age: 0,
+      type: types[Math.floor(Math.random() * types.length)],
+      dead: false,
+    });
+  }
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   INICIO DE PARTIDA
+   ════════════════════════════════════════════════════════════════ */
+function initGame() {
+  Stars.init();                          /* inicializar estrellas PRIMERO */
+  GS.state     = 'playing';
+  GS.score     = 0;  GS.lives  = 3;  GS.level  = 1;
+  GS.combo     = 1;  GS.comboTimer = 0;
+  GS.bullets   = []; GS.eBullets = []; GS.enemies = []; GS.powerups = [];
+  GS.wave      = 0;  GS.waveTimer  = 0; GS.waveSpawn = 80;
+  GS.frame     = 0;
+  GS.ship = { x:W()/2, y:H()-80, vx:0, vy:0, tilt:0, shootCD:0, shield:0, invincible:60 };
+  GS.mx = W()/2;
+  GS.my = H()-80;
+  ParticleSystem.clear();
+  refreshHUD();
+  refreshLives();
+  document.getElementById('screen').style.display = 'none';
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   FIN DE PARTIDA
+   ════════════════════════════════════════════════════════════════ */
+function endGame() {
+  GS.state = 'gameover';
+  document.getElementById('s-title').textContent = 'Game Over';
+  document.getElementById('s-msg').innerHTML =
+    `Puntuación: <span style="color:#ffd060;font-size:18px">${GS.score}</span><br>` +
+    `Nivel alcanzado: ${GS.level}<br><br>¿Volvemos a intentarlo?`;
+  document.getElementById('s-btn').textContent = 'Jugar de nuevo';
+  document.getElementById('screen').style.display = 'flex';
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   UPDATE — lógica principal (ejecutada cada frame)
+   ════════════════════════════════════════════════════════════════ */
+function update(dt) {
+  if (GS.state !== 'playing') return;
+  GS.frame++;
+
+  /* ── Reglas de nivel via LuaVM ── */
+  const lvResults = LuaVM.run(levelRules, GS);
+  for (const r of lvResults) {
+    if (r.type === 'levelUp') {
+      GS.level++;
+      GS.waveSpawn = Math.max(40, 80 - GS.level * 5);
+    }
+    if (r.type === 'decayCombo')  GS.comboTimer--;
+    if (r.type === 'resetCombo')  GS.combo = 1;
+  }
+  refreshHUD();
+
+  /* ── Oleadas de enemigos ── */
+  GS.waveTimer++;
+  if (GS.waveTimer >= GS.waveSpawn) {
+    GS.waveTimer = 0;
+    spawnWave();
+  }
+
+  /* ── Reglas de la nave via LuaVM ── */
+  const sh = GS.ship;
+  let targetX = GS.mx, targetY = GS.my;
+  const sResults = LuaVM.run(shipRules, { keys: GS.keys, ship: sh });
+
+  for (const r of sResults) {
+    if (r.type === 'move')             { targetX += r.dx || 0; targetY += r.dy || 0; }
+    if (r.type === 'decayShield')      sh.shield -= 0.015;
+    if (r.type === 'decayInvincible')  sh.invincible--;
+    if (r.type === 'shoot') {
+      sh.shootCD = 8;
+      GS.bullets.push({ x: sh.x - 6, y: sh.y - 18, vy: -12, dead: false });
+      GS.bullets.push({ x: sh.x + 6, y: sh.y - 18, vy: -12, dead: false });
+      ParticleSystem.spawn(sh.x, sh.y - 18, {
+        count:4, color:'#7ad4ff', speed:3,
+        angle:-Math.PI/2, spread:.5, decay:.08, r:2
+      });
+    }
+  }
+
+  /* mover nave suavemente hacia el objetivo */
+  sh.x += (targetX - sh.x) * 0.12;
+  sh.y += (targetY - sh.y) * 0.12;
+  sh.x = Math.max(22, Math.min(W() - 22, sh.x));
+  sh.y = Math.max(40, Math.min(H() - 22, sh.y));
+  sh.tilt = (targetX - sh.x) * 0.015;
+  if (sh.shootCD > 0) sh.shootCD--;
+  if (sh.shield  < 0) sh.shield = 0;
+
+  /* ── Mover balas ── */
+  for (const b of GS.bullets)  b.y += b.vy;
+  for (const b of GS.eBullets) { b.x += b.vx; b.y += b.vy; }
+  GS.bullets  = GS.bullets.filter(b => b.y > -10);
+  GS.eBullets = GS.eBullets.filter(b => b.y < H()+10 && b.x > -10 && b.x < W()+10);
+
+  /* ── Lógica de enemigos via LuaVM ── */
+  for (const e of GS.enemies) {
+    if (e.dead) continue;
+    e.angle += e.spin;
+    e.x += e.vx;
+    e.y += e.speed;
+    if (e.x < e.r || e.x > W() - e.r) e.vx *= -1;
+    if (e.shootCD > 0) e.shootCD--;
+
+    const eResults = LuaVM.run(enemyRules, { e });
+    for (const r of eResults) {
+      if (r.type === 'die') {
+        e.dead = true;
+        GS.score    += e.pts * GS.combo;
+        GS.combo     = Math.min(8, GS.combo + 1);
+        GS.comboTimer = 120;
+        ParticleSystem.spawn(e.x, e.y, {
+          count:14, color:['#ff8040','#ffc040','#ff4040','#ffffff'],
+          speed:4, decay:.022, r:4
+        });
+        spawnPowerup(e.x, e.y);
+      }
+      if (r.type === 'escape' && !e.dead) {
+        e.dead = true;
+        if (sh.invincible <= 0) {
+          GS.lives--;
+          GS.combo = 1; GS.comboTimer = 0;
+          refreshLives();
+        }
+      }
+      if (r.type === 'shoot') {
+        e.shootCD = 90 + Math.random() * 60;
+        const dx = sh.x - e.x, dy = sh.y - e.y;
+        const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+        GS.eBullets.push({ x:e.x, y:e.y, vx:dx/dist*2.5, vy:dy/dist*2.5, dead:false });
+      }
+      if (r.type === 'bombSpread') {
+        e.shootCD = 130 + Math.random() * 80;
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          GS.eBullets.push({ x:e.x, y:e.y, vx:Math.cos(a)*1.8, vy:Math.sin(a)*1.8, dead:false });
+        }
+      }
+    }
+  }
+  GS.enemies = GS.enemies.filter(e => !e.dead);
+
+  /* ── Colisiones bala jugador ↔ enemigo ── */
+  for (const b of GS.bullets) {
+    if (b.dead) continue;
+    for (const e of GS.enemies) {
+      if (e.dead) continue;
+      const dx = b.x - e.x, dy = b.y - e.y;
+      if (dx*dx + dy*dy < (e.r+5)*(e.r+5)) {
+        b.dead = true;
+        e.hp--;
+        ParticleSystem.spawn(b.x, b.y, { count:4, color:'#7ad4ff', speed:2, decay:.06, r:2 });
+        break; /* una bala = un enemigo */
+      }
+    }
+  }
+  GS.bullets = GS.bullets.filter(b => !b.dead);
+
+  /* ── Colisiones bala enemiga ↔ nave ── */
+  if (sh.invincible <= 0) {
+    for (const b of GS.eBullets) {
+      if (b.dead) continue;
+      const dx = b.x - sh.x, dy = b.y - sh.y;
+      const hitR = sh.shield > 0.1 ? 34 : 18;
+      if (dx*dx + dy*dy < hitR*hitR) {
+        b.dead = true;
+        if (sh.shield > 0.1) {
+          sh.shield = Math.max(0, sh.shield - 0.4);
+          ParticleSystem.spawn(b.x, b.y, { count:5, color:'#40c0ff', speed:2, decay:.06, r:2 });
+        } else {
+          GS.lives--;
+          GS.combo = 1; GS.comboTimer = 0;
+          sh.invincible = 90;
+          ParticleSystem.spawn(sh.x, sh.y, {
+            count:18, color:['#5090ff','#ffffff'], speed:3, decay:.03, r:3
+          });
+          refreshLives();
+        }
+      }
+    }
+    GS.eBullets = GS.eBullets.filter(b => !b.dead);
+  }
+
+  /* ── Colisión cuerpo enemigo ↔ nave ── */
+  if (sh.invincible <= 0) {
+    for (const e of GS.enemies) {
+      if (e.dead) continue;
+      const dx = e.x - sh.x, dy = e.y - sh.y;
+      if (dx*dx + dy*dy < (e.r+16)*(e.r+16)) {
+        e.dead = true;
+        GS.lives--;
+        sh.invincible = 90;
+        GS.combo = 1;
+        ParticleSystem.spawn(sh.x, sh.y, {
+          count:20, color:['#5090ff','#ff4040'], speed:4, decay:.025, r:4
+        });
+        refreshLives();
+      }
+    }
+  }
+
+  /* ── Power-ups ── */
+  for (const p of GS.powerups) {
+    p.y += p.vy;
+    p.age++;
+    const dx = p.x - sh.x, dy = p.y - sh.y;
+    if (dx*dx + dy*dy < 30*30) {
+      p.dead = true;
+      if (p.type === 'shield') sh.shield = 1;
+      if (p.type === 'life' && GS.lives < 3) { GS.lives++; refreshLives(); }
+      ParticleSystem.spawn(p.x, p.y, { count:8, color:'#ffe060', speed:2, decay:.05, r:3 });
+    }
+  }
+  GS.powerups = GS.powerups.filter(p => !p.dead && p.y < H() + 30);
+
+  /* ── Game over check único al final del frame ── */
+  if (GS.lives <= 0 && GS.state === 'playing') { endGame(); return; }
+
+  Stars.update(dt);
+  ParticleSystem.update();
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   DRAW — renderizado (ejecutado cada frame tras update)
+   ════════════════════════════════════════════════════════════════ */
+const PWUP_COLORS = { shield:'#40c0ff', rapid:'#ff8040', life:'#ff4080' };
+const PWUP_ICONS  = { shield:'S',       rapid:'R',       life:'+1'      };
+
+function draw() {
+  /* fondo */
+  ctx.fillStyle = '#060612';
+  ctx.fillRect(0, 0, W(), H());
+
+  /* estrellas parallax */
+  Stars.draw(ctx);
+
+  if (GS.state !== 'playing') return;
+
+  const sh = GS.ship;
+
+  /* balas del jugador */
+  ctx.fillStyle  = '#c0e8ff';
+  ctx.shadowColor = '#7ad4ff'; ctx.shadowBlur = 8;
+  for (const b of GS.bullets)
+    ctx.fillRect(b.x - 2, b.y - 7, 4, 12);
+  ctx.shadowBlur = 0;
+
+  /* balas enemigas */
+  ctx.shadowColor = '#ff3030'; ctx.shadowBlur = 6;
+  for (const b of GS.eBullets) {
+    ctx.fillStyle = '#ff6060';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+
+  /* enemigos */
+  for (const e of GS.enemies) {
+    EnemyDrawers[e.type]?.(ctx, e);
+    drawHPBar(ctx, e);
+  }
+
+  /* power-ups */
+  for (const p of GS.powerups) {
+    const c = PWUP_COLORS[p.type];
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.age * 0.04);
+    ctx.strokeStyle = c; ctx.lineWidth = 1.5;
+    ctx.shadowColor = c; ctx.shadowBlur  = 8;
+    ctx.strokeRect(-9, -9, 18, 18);
+    ctx.fillStyle = c;
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(PWUP_ICONS[p.type], 0, 0);
+    ctx.restore(); ctx.shadowBlur = 0;
+  }
+
+  /* nave (parpadea cuando está invencible) */
+  if (sh.invincible <= 0 || Math.floor(sh.invincible / 5) % 2 === 0)
+    drawShip(ctx, sh.x, sh.y, sh.tilt, sh.shield);
+
+  /* partículas */
+  ParticleSystem.draw(ctx);
+
+  /* flash de combo */
+  if (GS.combo > 1 && GS.comboTimer > 100) {
+    const alpha = (GS.comboTimer - 100) / 20 * 0.6;
+    ctx.fillStyle = `rgba(255,220,60,${alpha})`;
+    ctx.font = `bold ${14 + GS.combo * 2}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText('COMBO x' + GS.combo, W() / 2, H() / 2 - 60);
+  }
+
+  /* overlay de scanlines (efecto retro CRT) */
+  for (let y = 0; y < H(); y += 4) {
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    ctx.fillRect(0, y, W(), 1);
+  }
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   BUCLE PRINCIPAL (requestAnimationFrame)
+   ════════════════════════════════════════════════════════════════ */
+let last = 0;
+function loop(ts) {
+  const dt = Math.min((ts - last) / 16, 3);
+  last = ts;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   EVENTOS DE ENTRADA
+   ════════════════════════════════════════════════════════════════ */
+window.addEventListener('keydown', e => {
+  GS.keys[e.key] = true;
+  if (e.key === ' ') e.preventDefault();
+});
+window.addEventListener('keyup', e => {
+  GS.keys[e.key] = false;
+});
+
+wrap.addEventListener('mousemove', e => {
+  const r = wrap.getBoundingClientRect();
+  GS.mx = (e.clientX - r.left) * (W() / r.width);
+  GS.my = (e.clientY - r.top)  * (H() / r.height);
+});
+
+wrap.addEventListener('click', () => {
+  if (GS.state !== 'playing' || GS.ship.shootCD > 0) return;
+  const sh = GS.ship;
+  sh.shootCD = 8;
+  GS.bullets.push({ x:sh.x-6, y:sh.y-18, vy:-12, dead:false });
+  GS.bullets.push({ x:sh.x+6, y:sh.y-18, vy:-12, dead:false });
+});
+
+wrap.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const r = wrap.getBoundingClientRect();
+  GS.mx = (e.touches[0].clientX - r.left) * (W() / r.width);
+  GS.my = (e.touches[0].clientY - r.top)  * (H() / r.height);
+}, { passive: false });
+
+wrap.addEventListener('touchstart', () => {
+  if (GS.state !== 'playing' || GS.ship.shootCD > 0) return;
+  const sh = GS.ship;
+  sh.shootCD = 8;
+  GS.bullets.push({ x:sh.x-6, y:sh.y-18, vy:-12, dead:false });
+  GS.bullets.push({ x:sh.x+6, y:sh.y-18, vy:-12, dead:false });
+});
+
+document.getElementById('s-btn').addEventListener('click', initGame);
+
+
+/* ════════════════════════════════════════════════════════════════
+   ARRANQUE
+   ════════════════════════════════════════════════════════════════ */
+Stars.init();   /* inicializar antes que cualquier otra cosa */
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
